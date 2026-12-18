@@ -34,10 +34,16 @@ export async function POST(request: Request): Promise<Response> {
     return new Response("Missing signature", { status: 401 });
   }
 
-  // Receiver.verify resolves to true or throws; current key then next key.
+  // Receiver.verify resolves to true or throws; current key then next key. The
+  // url enforces the vendor subject/URL check — QSTASH_URL when set, else the
+  // incoming request URL (which can differ behind a proxy; see FIX-1 notes).
   let valid = false;
   try {
-    valid = await createReceiver().verify({ signature, body: rawBody });
+    valid = await createReceiver().verify({
+      signature,
+      body: rawBody,
+      url: env().QSTASH_URL ?? request.url,
+    });
   } catch {
     valid = false;
   }

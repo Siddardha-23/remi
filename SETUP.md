@@ -22,7 +22,16 @@ Provides: `DATABASE_URL`.
 _To be completed in Phase 9._
 
 Provides: `QSTASH_CURRENT_SIGNING_KEY`, `QSTASH_NEXT_SIGNING_KEY`,
-`QSTASH_TOKEN`, and the 5-minute schedule → `POST /api/tick`.
+`QSTASH_TOKEN`, `QSTASH_URL`, and the 5-minute schedule → `POST /api/tick`.
+
+`QSTASH_URL` is the public URL of the deployed `/api/tick` endpoint. The tick
+route passes it to `Receiver.verify` as the expected subject (the url the JWT
+was signed for), so a signature replayed against a different URL is rejected.
+When `QSTASH_URL` is unset the route falls back to the incoming `request.url`.
+Set `QSTASH_URL` in production: the `@upstash/qstash` type docs warn
+`request.url` can differ from the real public URL behind a proxy or when the
+server binds `0.0.0.0`, so the env value is the robust setting; the fallback is
+for local/simulator runs.
 
 ## 4. Google Gemini
 

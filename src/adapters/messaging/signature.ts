@@ -63,11 +63,15 @@ export function verifyHandshake(
   },
   expectedVerifyToken: string,
 ): HandshakeResult {
-  if (
-    params.mode === "subscribe" &&
-    params.verifyToken === expectedVerifyToken &&
-    params.challenge !== null
-  ) {
+  if (params.verifyToken === null) {
+    return { ok: false };
+  }
+  const expectedBuf = Buffer.from(expectedVerifyToken, "utf8");
+  const actualBuf = Buffer.from(params.verifyToken, "utf8");
+  // timingSafeEqual requires equal lengths; unequal length => not a match.
+  const tokenMatches =
+    expectedBuf.length === actualBuf.length && timingSafeEqual(expectedBuf, actualBuf);
+  if (params.mode === "subscribe" && tokenMatches && params.challenge !== null) {
     return { ok: true, challenge: params.challenge };
   }
   return { ok: false };

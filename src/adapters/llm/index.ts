@@ -56,6 +56,42 @@ export interface LlmAdapterOptions {
   client?: GenerateContentClient;
 }
 
+/**
+ * Read a numeric HTTP status off an SDK error when present. `@google/genai`
+ * exports `ApiError extends Error { status: number }` and
+ * `APIError { status: number; statusCode: number }`; this pulls whichever is a
+ * finite number so rejection is decided on the status code, not a string match.
+ */
+function errorStatus(error: unknown): number | undefined {
+  if (typeof error !== "object" || error === null) {
+    return undefined;
+  }
+  const record = error as Record<string, unknown>;
+  for (const key of ["status", "statusCode"] as const) {
+    const value = record[key];
+    if (typeof value === "number" && Number.isFinite(value)) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+/** HTTP statuses that mean the configured model id was rejected (fail-fast). */
+const MODEL_REJECTED_STATUSES = new Set([400, 403, 404]);
+
+/**
+ * Decide whether an SDK error means the model id was rejected. Prefer a numeric
+ * status/statusCode on the error (400/403/404 => rejected); only when no status
+ * is available fall back to the message heuristic.
+ */
+function isModelRejected(error: unknown): boolean {
+  const status = errorStatus(error);
+  if (status !== undefined) {
+    return MODEL_REJECTED_STATUSES.has(status);
+  }
+  return looksLikeModelRejection(error);
+}
+
 /** Heuristic: does this SDK error indicate the model id was rejected? */
 function looksLikeModelRejection(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
@@ -93,7 +129,7 @@ export function createLlmAdapter(options: LlmAdapterOptions): LlmAdapter {
           },
         });
       } catch (error) {
-        const rejected = looksLikeModelRejection(error);
+        const rejected = isModelRejected(error);
         const detail = error instanceof Error ? error.message : String(error);
         throw new LlmError(
           rejected

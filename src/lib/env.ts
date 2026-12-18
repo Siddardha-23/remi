@@ -36,6 +36,7 @@ export const envSchema = z.object({
   QSTASH_CURRENT_SIGNING_KEY: nonEmpty,
   QSTASH_NEXT_SIGNING_KEY: nonEmpty,
   QSTASH_TOKEN: nonEmpty,
+  QSTASH_URL: nonEmpty.optional(),
   DEFAULT_REMINDER_TIME: nonEmpty.default("09:00"),
   DAILY_LLM_CALL_CAP: z.coerce.number().int().positive(),
   MAX_TEMPLATES_PER_DAY: z.coerce.number().int().positive().default(15),

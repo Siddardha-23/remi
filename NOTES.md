@@ -86,3 +86,40 @@ npm test
 - **Vitest `@/*` alias.** Route handlers use the `@/*` import alias (Next.js
   convention); `vitest.config.ts` now mirrors it to `./src` so route tests
   resolve the same modules Next builds against.
+
+## Phase 5-7 decisions
+
+Carry-forward fixes from the Phase 3-4 review plus open points resolved for the
+service layer. Later FEATs follow these.
+
+- **FIX-1 — QStash URL/subject check.** `Receiver.verify` is now called with a
+  `url` so the JWT subject claim is validated, not just the signature. The url
+  resolves to `QSTASH_URL` when set, else the incoming `request.url`.
+  `QSTASH_URL` is a new **optional** env (`src/lib/env.ts`, listed blank in
+  `.env.example`): the public URL of the deployed `/api/tick` endpoint. The
+  `@upstash/qstash` type docs warn `request.url` can differ behind a proxy or
+  when the server binds `0.0.0.0`, so **`QSTASH_URL` is the robust production
+  setting**; the request-URL fallback keeps local/simulator runs working.
+- **FIX-2 — model-rejection detection.** The LLM adapter now decides
+  `modelRejected` from a numeric HTTP status on the SDK error first.
+  `@google/genai` exports `ApiError extends Error { status: number }` and
+  `APIError { status; statusCode }`; statuses 400/403/404 mean the model id was
+  rejected. The old message-substring heuristic (`looksLikeModelRejection`) is
+  kept only as a last-resort fallback when the error carries no numeric status.
+  Fail-fast shape is unchanged: still throws `LlmError{ modelRejected }` with
+  the model id in the message.
+- **FIX-3 — constant-time handshake compare.** `verifyHandshake` now compares
+  the verify token with `node:crypto.timingSafeEqual` over UTF-8 buffers
+  (null-guard first, length-mismatch => false), mirroring
+  `verifyWhatsAppSignature`. Behaviour (mode/challenge checks, `HandshakeResult`
+  shape) is unchanged.
+- **'this week' bucket** = local now through the end of the upcoming local
+  Sunday (23:59:59.999 local). Later query FEATs use this bound.
+- **Snooze / reschedule.** Reuse `core/parse/resolve.resolveWhen` for date/time
+  phrases; add a pure `parseInterval` helper for bare intervals
+  (`"1 hour"`, `"30 min"`). Snooze defaults to **+1h from now** when no interval
+  parses (R4.3); reschedule needs a resolvable date/time else clarify.
+- **Service log events** (one correlation id per inbound / per tick):
+  `inbound.received`, `inbound.duplicate`, `inbound.llm_result`,
+  `inbound.cap_hit`, `db.action`, `send.dispatched`, `tick.start`,
+  `tick.batch`, `tick.send`, `tick.skip_dedupe`.

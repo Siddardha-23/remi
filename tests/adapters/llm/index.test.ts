@@ -68,6 +68,33 @@ describe("createLlmAdapter.generateJson", () => {
     expect((error as LlmError).message).toContain("gemini-2.5-flash-lite");
   });
 
+  it("treats a 404-status error as a rejected model even without heuristic words", async () => {
+    const rejection = Object.assign(new Error("request failed"), { status: 404 });
+    const adapter = createLlmAdapter({
+      apiKey: "k",
+      model: "gemini-flash-lite-latest",
+      client: mockClient(vi.fn().mockRejectedValue(rejection)),
+    });
+
+    const error = await adapter.generateJson("p", SCHEMA).catch((e) => e);
+    expect(error).toBeInstanceOf(LlmError);
+    expect((error as LlmError).modelRejected).toBe(true);
+    expect((error as LlmError).message).toContain("gemini-flash-lite-latest");
+  });
+
+  it("treats a 500-status error as a non-rejection failure", async () => {
+    const failure = Object.assign(new Error("internal error"), { status: 500 });
+    const adapter = createLlmAdapter({
+      apiKey: "k",
+      model: "m",
+      client: mockClient(vi.fn().mockRejectedValue(failure)),
+    });
+
+    const error = await adapter.generateJson("p", SCHEMA).catch((e) => e);
+    expect(error).toBeInstanceOf(LlmError);
+    expect((error as LlmError).modelRejected).toBe(false);
+  });
+
   it("wraps a non-model SDK failure as a non-rejection LlmError", async () => {
     const adapter = createLlmAdapter({
       apiKey: "k",
