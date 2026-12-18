@@ -151,10 +151,37 @@ service layer. Later FEATs follow these.
 - **Service state keys:** `last_inbound_at` (ISO string), `timezone` (IANA
   string; `set_timezone` validates via `new Intl.DateTimeFormat`),
   `last_action`.
-- **Build caveat (environmental, not a FEAT-002 regression):** `npm run build`
-  (next build / Turbopack) fails in the worktree with "Could not find the
-  Next.js package (next/package.json)" because `node_modules` is shared from the
-  repo root and Turbopack's root detection trips on it. Verified pre-existing:
-  it fails identically on the Phase 3-4 baseline commit `eb65aaf`, before any
-  Phase 5 code. The gating checks are `npm run typecheck` (green) and
-  `npm test` (153 pass / 11 DB-gated skipped), both green with no database.
+- **Build caveat (environmental, not a FEAT-002 regression) — FIXED in Phase 7:**
+  `npm run build` (next build / Turbopack) failed in the worktree with "Could
+  not find the Next.js package (next/package.json)" because `node_modules` is
+  shared from the repo root and Turbopack's root detection trips on it. Verified
+  pre-existing: it failed identically on the Phase 3-4 baseline commit `eb65aaf`,
+  before any Phase 5 code. Phase 7 resolves it by pinning `turbopack.root` in
+  `next.config.ts` (see below), so `npm run build` is now green in the worktree.
+
+## Phase 7 decisions (simulator + E2E dry run, FEAT-004)
+
+- **`scripts/simulate.ts` adds NO new dependency.** The QStash JWT is signed
+  with `node:crypto` HMAC (HS256) rather than `jose` (which is only a
+  transitive, not a declared, dependency). The signed shape mirrors
+  `tests/app/tick.route.test.ts` (issuer `Upstash`, subject = the tick URL,
+  base64url SHA-256 `body` claim, iat/nbf/exp/jti). WhatsApp payloads are signed
+  with the real `computeWhatsAppSignature` from
+  `src/adapters/messaging/signature.ts`, so the live `/api/webhook` route
+  verifies exactly what the simulator sends. CLI: `simulate "<text>"` (text),
+  `simulate --button <id> --reply <wamid>` (button tap), `simulate --tick
+  [--now <iso>]` (signed tick, `--now` carried as `{ now }` in the body). Usage
+  is documented at the top of the script and in SETUP.md §6.
+- **`tests/e2e/dry-run.test.ts` drives the services directly, not HTTP.** It
+  calls `handleInbound` / `runTick` with the messaging channel and LLM mocked
+  (outbound bodies captured, deterministic queued LLM JSON) against a real local
+  Postgres, gated with `describe.skipIf(!process.env.DATABASE_URL)` and the same
+  truncate-in-`beforeEach` cleanup as `tests/adapters/db/queries.test.ts`. The
+  scripted scenario asserts capture -> single reminder -> idempotent re-tick (no
+  second `sends` row) -> nag -> done -> DB-sourced recall.
+- **`turbopack.root` pin in `next.config.ts`.** Fixes the build caveat above.
+  `next.config.ts` walks up from `__dirname` to the first directory that
+  actually contains `node_modules/next` and pins `turbopack.root` to it. In the
+  worktree that is the repo root (where the shared install lives); in a normal
+  (non-worktree) checkout it is the project directory, so the deployed build is
+  unaffected.

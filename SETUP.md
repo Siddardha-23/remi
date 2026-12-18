@@ -47,3 +47,29 @@ _To be completed in Phase 9._
 
 Sets: `OWNER_PHONE`, `USER_TZ`, and all keys above as project environment
 variables. Route handlers only; no UI.
+
+## 6. Local simulator (pre-Meta testing)
+
+`scripts/simulate.ts` posts correctly-signed fake WhatsApp webhook payloads and
+QStash-signed ticks to a locally running server, so the full inbound/tick flow
+is testable before any Meta or Upstash setup. It reads env from the same
+validated module as the app and reuses the real signing code, so the live
+routes verify exactly what it sends.
+
+Start the dev server (with a dummy `WHATSAPP_TOKEN` so outbound sends fail
+loudly while DB writes still happen), then run the simulator in another shell:
+
+```powershell
+npm run dev            # terminal 1
+# terminal 2:
+npm run simulate -- "pay rent tomorrow 6pm"        # send a text inbound
+npm run simulate -- --button done --reply <wamid>  # send a button tap quoting a message
+npm run simulate -- --tick                          # send a signed tick (server clock)
+npm run simulate -- --tick --now 2025-01-16T01:00:00Z   # drive the clock for a tick
+```
+
+Flags: `--url <base>` overrides the server base URL (default
+`http://localhost:3000`); `--reply <id>` sets the WhatsApp `context.id` the
+message replies to; `--button <id>` sends a quick-reply button with that
+payload; `--now <iso>` (tick only) is carried as `{ now }` in the tick body.
+The tick posts to `QSTASH_URL` when set, else `<base>/api/tick`.
