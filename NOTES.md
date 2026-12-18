@@ -185,3 +185,57 @@ service layer. Later FEATs follow these.
   worktree that is the repo root (where the shared install lives); in a normal
   (non-worktree) checkout it is the project directory, so the deployed build is
   unaffected.
+
+## Phase 8-9 decisions (full test pass + setup docs)
+
+- **Live-DB run executed.** Docker Desktop was up; an ephemeral `postgres:16`
+  container on host port **55432** (to dodge any local 5432) applied both
+  committed migrations (`npm run db:migrate` → `0000` schema + hand-authored
+  `0001_fulltext`) and then `npm test` ran with `DATABASE_URL` set so all
+  `describe.skipIf(!DATABASE_URL)` suites executed: **172 tests, 0 skipped**.
+  The full-text `search` columns + GIN indexes were confirmed present and the
+  seeded-keyword search returned rows. Container torn down afterward. No new
+  deps added.
+
+- **FIX — logical `now` stamps message `created_at` (real bug the live run
+  surfaced).** `insertMessageWithDedupe` used the DB `defaultNow()` for
+  `created_at`. The services thread an injected `now` everywhere (structure.md:
+  "pass the current time in so tests are reproducible"), so under an injected
+  clock the message timestamps diverged from `now`. That broke the tick's
+  **nag responded-check** (`respondedTaskIds` compares inbound `created_at`
+  against `last_reminded_at`): a message stamped with wall-clock looked like a
+  reply "after" the reminder, suppressing the nag. Fix: `handleInbound`'s
+  dedupe-insert and the `reply()` helper now pass `created_at: now`. In
+  production `now` is `new Date()` (the routes pass it), so `created_at` matches
+  the old DB default to the millisecond — no user-visible change; only
+  determinism under an injected/simulated clock is restored. `reply()` gained a
+  required `now` param; `applyUndo`/`answerHistory`/`applySetTimezone` gained
+  `now` to pass it through. The mocked `inbound.test.ts` could not catch this
+  because it stubs the query module.
+
+- **FIX — DB-gated suites must not run in parallel (real bug the live run
+  surfaced).** `queries`, `inbound.db`, and `dry-run` all share one Postgres and
+  `truncate` the same tables in `beforeEach`; Vitest's default file parallelism
+  raced them (an extra row leaked into a two-task assertion). `vitest.config.ts`
+  now sets `fileParallelism: !process.env.DATABASE_URL` — full parallelism for
+  the default no-DB dev run (fast, suites independent), serialized files only
+  when `DATABASE_URL` is set.
+
+- **FIX — two wrong assertions in `dry-run.test.ts` (test bugs, not product).**
+  (1) "tomorrow 6pm" from `captureNow` 2025-01-15T10:00Z (03:00 Phoenix) is the
+  16th 18:00 local = **2025-01-17T01:00:00Z** (UTC-7), not the `...-16T...` the
+  comment claimed. (2) That remind_at is also the day's first tick ≥07:30 local,
+  so the once-per-day morning digest correctly fires alongside the reminder
+  (design §6, dedupe key `digest:<day>`). The test now asserts on the
+  kind-filtered `sends` (reminder / nag counts) instead of the raw total, which
+  is the real intent (one reminder, idempotent re-tick, one nag) and survives
+  the legitimate digest.
+
+- **Phase 8 coverage.** Every `src/core/**` module has a mirroring test file
+  (`context`, `match`, `nag`, `parse/{resolve,schema}`, `plan`, `recurrence`,
+  `schedule`, `window`) plus the four memory-scenario tests. No gaps; no new
+  core tests needed.
+
+- **Worktree install.** Git worktrees don't share the repo-root `node_modules`;
+  ran `npm install` in the worktree from the committed lockfile (no version
+  changes).

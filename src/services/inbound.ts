@@ -111,11 +111,18 @@ async function writeCounters(
 
 // --- outbound helper ------------------------------------------------------
 
-/** Send a free-form text reply and record it as an outbound message. */
+/**
+ * Send a free-form text reply and record it as an outbound message. The logical
+ * `now` (not the DB clock) stamps `created_at` so the recent-chat window and
+ * the nag responded-check are deterministic under an injected clock (per the
+ * testing convention in structure.md). In production `now` is wall-clock, so
+ * this matches the previous DB default to the millisecond.
+ */
 async function reply(
   deps: InboundDeps,
   to: string,
   body: string,
+  now: Date,
   replyToMessageId?: string,
 ): Promise<void> {
   const opts = replyToMessageId !== undefined ? { replyToMessageId } : undefined;
@@ -126,6 +133,7 @@ async function reply(
     waMessageId: result.channelMessageId ?? `out:${Date.now()}:${Math.random()}`,
     direction: "out",
     body,
+    createdAt: now,
   });
   deps.logger.info("send.dispatched", {
     channelMessageId: result.channelMessageId,
@@ -147,11 +155,14 @@ export async function handleInbound(
   const logger = deps.logger;
   const to = deps.env.ownerPhone;
 
-  // 1. Dedupe-insert the inbound message (R1.5).
+  // 1. Dedupe-insert the inbound message (R1.5). Stamp created_at with the
+  //    logical `now` so the nag responded-check and recent-chat window are
+  //    deterministic under an injected clock (matches wall-clock in prod).
   const inserted = await insertMessageWithDedupe(deps.db, {
     waMessageId: inbound.waMessageId,
     direction: "in",
     body: inbound.text ?? inbound.buttonPayload ?? "",
+    createdAt: now,
   });
   if (inserted.status === "skipped") {
     logger.info("inbound.duplicate", { waMessageId: inbound.waMessageId });
@@ -188,6 +199,7 @@ export async function handleInbound(
         deps,
         to,
         "I've hit my daily limit for understanding new messages. Reminders still run; try again tomorrow.",
+        now,
         inbound.waMessageId,
       );
     }
@@ -212,6 +224,7 @@ export async function handleInbound(
       deps,
       to,
       "I couldn't make sense of that, so I saved it as an undated task for you to sort later.",
+      now,
       inbound.waMessageId,
     );
     return;
@@ -361,10 +374,10 @@ async function applyParsed(
       await answerQuery(deps, parsed.bucket, openTasks, now, tz, to, inbound);
       return;
     case "history":
-      await answerHistory(deps, parsed.query, to, inbound);
+      await answerHistory(deps, parsed.query, to, inbound, now);
       return;
     case "set_timezone":
-      await applySetTimezone(deps, parsed.zonePhrase, to, inbound);
+      await applySetTimezone(deps, parsed.zonePhrase, to, inbound, now);
       return;
     case "question":
       await answerQuestion(deps, parsed.text, dayKey, now, tz, to, inbound);
@@ -388,7 +401,7 @@ async function applyCaptureOrNote(
     now,
   );
   if (built.kind === "clarify") {
-    await reply(deps, to, `Could you clarify — ${built.reason}?`, inbound.waMessageId);
+    await reply(deps, to, `Could you clarify — ${built.reason}?`, now, inbound.waMessageId);
     return;
   }
 
@@ -398,6 +411,7 @@ async function applyCaptureOrNote(
       deps,
       to,
       "Something went wrong saving that and I did not record it. Please try again.",
+      now,
       inbound.waMessageId,
     );
     return;
@@ -411,7 +425,7 @@ async function applyCaptureOrNote(
     built.clarifications.length > 0
       ? `\n(I couldn't schedule: ${built.clarifications.join("; ")})`
       : "";
-  await reply(deps, to, lines + clarifySuffix, inbound.waMessageId);
+  await reply(deps, to, lines + clarifySuffix, now, inbound.waMessageId);
 }
 
 /** Render the capture/note confirmation echo. */
@@ -455,7 +469,7 @@ async function applyCommand(
   to: string,
 ): Promise<void> {
   if (parsed.op === "undo") {
-    await applyUndo(deps, to, inbound);
+    await applyUndo(deps, to, inbound, now);
     return;
   }
 
@@ -472,6 +486,7 @@ async function applyCommand(
       deps,
       to,
       "I couldn't find a matching task. Which one did you mean?",
+      now,
       inbound.waMessageId,
     );
     return;
@@ -484,6 +499,7 @@ async function applyCommand(
       deps,
       to,
       `I found a few — which one?\n${list}`,
+      now,
       inbound.waMessageId,
     );
     return;
@@ -502,6 +518,7 @@ async function applyCommand(
         deps,
         to,
         "I couldn't mark that done just now and made no change. Please try again.",
+        now,
         inbound.waMessageId,
       );
       return;
@@ -521,14 +538,14 @@ async function applyCommand(
       result.nextOccurrenceAt !== null
         ? ` Next one is set for ${formatLocal(result.nextOccurrenceAt, tz)}.`
         : "";
-    await reply(deps, to, `Done: ${target.title}.${extra}`, inbound.waMessageId);
+    await reply(deps, to, `Done: ${target.title}.${extra}`, now, inbound.waMessageId);
     return;
   }
 
   // Build the mutate plan for snooze/reschedule/rename/delete.
   const planResult = buildCommandPlan(deps, parsed, target, now, tz);
   if (planResult.kind === "clarify") {
-    await reply(deps, to, `Could you clarify — ${planResult.reason}?`, inbound.waMessageId);
+    await reply(deps, to, `Could you clarify — ${planResult.reason}?`, now, inbound.waMessageId);
     return;
   }
 
@@ -539,6 +556,7 @@ async function applyCommand(
       deps,
       to,
       "That change didn't save, so nothing was altered. Please try again.",
+      now,
       inbound.waMessageId,
     );
     return;
@@ -548,6 +566,7 @@ async function applyCommand(
     deps,
     to,
     confirmCommand(parsed.op, target.title, planResult.plan, tz),
+    now,
     inbound.waMessageId,
   );
 }
@@ -672,29 +691,31 @@ async function applyUndo(
   deps: InboundDeps,
   to: string,
   inbound: InboundMessage,
+  now: Date,
 ): Promise<void> {
   const raw = await getStateKey(deps.db, "last_action");
   if (raw === null || raw === undefined || typeof raw !== "object") {
-    await reply(deps, to, "There's nothing to undo.", inbound.waMessageId);
+    await reply(deps, to, "There's nothing to undo.", now, inbound.waMessageId);
     return;
   }
   const last = raw as LastAction;
   if (!Array.isArray(last.inverse) || last.inverse.length === 0) {
-    await reply(deps, to, "There's nothing to undo.", inbound.waMessageId);
+    await reply(deps, to, "There's nothing to undo.", now, inbound.waMessageId);
     return;
   }
-  const outcome = await applyPlan(deps, last.inverse, {}, new Date());
+  const outcome = await applyPlan(deps, last.inverse, {}, now);
   if (!outcome.ok) {
     await reply(
       deps,
       to,
       "I couldn't undo that; the previous state is unchanged.",
+      now,
       inbound.waMessageId,
     );
     return;
   }
   await upsertStateKey(deps.db, "last_action", null);
-  await reply(deps, to, `Undone — ${last.description}.`, inbound.waMessageId);
+  await reply(deps, to, `Undone — ${last.description}.`, now, inbound.waMessageId);
 }
 
 // --- query buckets --------------------------------------------------------
@@ -710,7 +731,7 @@ async function answerQuery(
 ): Promise<void> {
   const matched = filterBucket(bucket, openTasks, now, tz);
   if (matched.length === 0) {
-    await reply(deps, to, "Nothing matches that.", inbound.waMessageId);
+    await reply(deps, to, "Nothing matches that.", now, inbound.waMessageId);
     return;
   }
   const lines = matched
@@ -719,7 +740,7 @@ async function answerQuery(
       return `• ${t.title} — ${when}`;
     })
     .join("\n");
-  await reply(deps, to, lines, inbound.waMessageId);
+  await reply(deps, to, lines, now, inbound.waMessageId);
 }
 
 /** Buckets computed in LOCAL time (design §1, R5.1). */
@@ -788,14 +809,15 @@ async function answerHistory(
   query: string,
   to: string,
   inbound: InboundMessage,
+  now: Date,
 ): Promise<void> {
   const hits = await fullTextSearch(deps.db, query);
   if (hits.length === 0) {
-    await reply(deps, to, "I have no record of that", inbound.waMessageId);
+    await reply(deps, to, "I have no record of that", now, inbound.waMessageId);
     return;
   }
   const lines = hits.slice(0, 10).map((h) => `• ${h.text}`).join("\n");
-  await reply(deps, to, lines, inbound.waMessageId);
+  await reply(deps, to, lines, now, inbound.waMessageId);
 }
 
 // --- set timezone ---------------------------------------------------------
@@ -805,6 +827,7 @@ async function applySetTimezone(
   zonePhrase: string,
   to: string,
   inbound: InboundMessage,
+  now: Date,
 ): Promise<void> {
   const zone = zonePhrase.trim();
   let valid = true;
@@ -819,13 +842,14 @@ async function applySetTimezone(
       deps,
       to,
       `I didn't recognise "${zonePhrase}" as a timezone. Could you give an IANA name like Asia/Kolkata?`,
+      now,
       inbound.waMessageId,
     );
     return;
   }
   // Existing tasks keep their absolute UTC time; only future parsing changes.
   await upsertStateKey(deps.db, "timezone", zone);
-  await reply(deps, to, `Timezone set to ${zone}.`, inbound.waMessageId);
+  await reply(deps, to, `Timezone set to ${zone}.`, now, inbound.waMessageId);
 }
 
 // --- question -------------------------------------------------------------
@@ -846,6 +870,7 @@ async function answerQuestion(
         deps,
         to,
         "I've hit my daily limit for answering questions. Reminders still run.",
+        now,
         inbound.waMessageId,
       );
     }
@@ -866,6 +891,7 @@ async function answerQuestion(
       deps,
       to,
       "I couldn't answer that just now. Want me to save a reminder about it instead?",
+      now,
       inbound.waMessageId,
     );
     return;
@@ -875,6 +901,7 @@ async function answerQuestion(
     deps,
     to,
     `${capped}\n\nWant me to save a related reminder?`,
+    now,
     inbound.waMessageId,
   );
 }
@@ -911,6 +938,7 @@ async function handleButton(
       deps,
       to,
       "I couldn't tell which task that was for. Could you say which one?",
+      now,
       inbound.waMessageId,
     );
     return;
@@ -922,7 +950,7 @@ async function handleButton(
       result.nextOccurrenceAt !== null
         ? ` Next one is set for ${formatLocal(result.nextOccurrenceAt, tz)}.`
         : "";
-    await reply(deps, to, `Done: ${target.title}.${extra}`, inbound.waMessageId);
+    await reply(deps, to, `Done: ${target.title}.${extra}`, now, inbound.waMessageId);
     return;
   }
   const remindAtUtc =
@@ -934,6 +962,7 @@ async function handleButton(
     deps,
     to,
     `Snoozed ${target.title} to ${formatLocal(remindAtUtc, tz)}.`,
+    now,
     inbound.waMessageId,
   );
 }

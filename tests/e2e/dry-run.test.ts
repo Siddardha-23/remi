@@ -101,6 +101,13 @@ function countSends(conn: DbConnection): Promise<number> {
     .then((rows) => Number((rows as unknown as Array<{ n: number }>)[0]?.n ?? 0));
 }
 
+/** Count persisted `sends` rows of a given kind (reminder/nag/digest/...). */
+function countSendsOfKind(conn: DbConnection, kind: string): Promise<number> {
+  return conn.db
+    .execute(sql`select count(*)::int as n from sends where kind = ${kind}`)
+    .then((rows) => Number((rows as unknown as Array<{ n: number }>)[0]?.n ?? 0));
+}
+
 describe.skipIf(!databaseUrl)(
   "e2e dry run (requires a reachable DATABASE_URL; skipped without one)",
   () => {
@@ -180,26 +187,36 @@ describe.skipIf(!databaseUrl)(
       expect(taskRows[0]?.title).toBe("pay rent");
       expect(taskRows[0]?.status).toBe("pending");
       const remindAt = new Date(taskRows[0]!.remind_at as string);
-      // tomorrow 18:00 local Phoenix (UTC-7) == 2025-01-16T01:00:00Z.
-      expect(remindAt.toISOString()).toBe("2025-01-16T01:00:00.000Z");
+      // captureNow is 2025-01-15T10:00Z == 03:00 local Phoenix (UTC-7), so
+      // "tomorrow" is the 16th; 18:00 on the 16th local == 2025-01-17T01:00:00Z.
+      expect(remindAt.toISOString()).toBe("2025-01-17T01:00:00.000Z");
 
       // (2) Advance to remind_at and run the tick: ONE reminder send.
+      // remind_at here is the 16th 18:00 local, which is also the first tick
+      // that day at/after 07:30, so the once-per-day morning digest fires too
+      // (design §6, dedupe key `digest:<day>`). We therefore assert on the
+      // reminder specifically (kind='reminder'), not the raw sends total.
       const sentBeforeTick = channel.sent.length;
       await runTick(tickDeps, remindAt);
-      expect(await countSends(conn)).toBe(1);
-      const reminderSends = channel.sent.slice(sentBeforeTick);
-      expect(reminderSends).toHaveLength(1);
-      expect(reminderSends[0]?.body).toContain("pay rent");
+      expect(await countSendsOfKind(conn, "reminder")).toBe(1);
+      const reminderSend = channel.sent
+        .slice(sentBeforeTick)
+        .find((s) => s.body.includes("pay rent"));
+      expect(reminderSend).toBeDefined();
 
-      // (3) Run the tick AGAIN at the same now: idempotent, no second send.
+      // (3) Run the tick AGAIN at the same now: idempotent, no new sends at all
+      //     (reminder AND digest are both already recorded under their keys).
+      const totalAfterFirstTick = await countSends(conn);
+      const sentAfterFirstTick = channel.sent.length;
       await runTick(tickDeps, remindAt);
-      expect(await countSends(conn)).toBe(1);
-      expect(channel.sent.length).toBe(sentBeforeTick + 1);
+      expect(await countSends(conn)).toBe(totalAfterFirstTick);
+      expect(channel.sent.length).toBe(sentAfterFirstTick);
 
-      // (4) Advance +1h and run the tick: a nag send is dispatched.
+      // (4) Advance +1h and run the tick: exactly one nag send is dispatched
+      //     (the digest already fired for the day, so it does not repeat).
       const nagNow = new Date(remindAt.getTime() + 3_600_000);
       await runTick(tickDeps, nagNow);
-      expect(await countSends(conn)).toBe(2);
+      expect(await countSendsOfKind(conn, "nag")).toBe(1);
       const nagSend = channel.sent[channel.sent.length - 1];
       expect(nagSend?.body).toContain("pay rent");
 
