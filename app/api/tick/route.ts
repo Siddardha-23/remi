@@ -12,6 +12,10 @@
 
 import { Receiver } from "@upstash/qstash";
 import { env } from "@/lib/env";
+import { createDb } from "@/adapters/db/client";
+import { createWhatsAppChannel } from "@/adapters/messaging";
+import { createLogger } from "@/lib/logger";
+import { runTick, type TickDeps } from "@/services/tick";
 
 // Signature verification is over the raw body; run on Node.js, never cache.
 export const runtime = "nodejs";
@@ -60,8 +64,34 @@ export async function POST(request: Request): Promise<Response> {
 }
 
 /**
- * Post-verification seam filled in Phase 6 (`services/tick`). No-op for now.
+ * Post-verification handoff (design §6): construct the tick deps and run one
+ * tick. A thrown error is logged, not surfaced — the POST already returns 200
+ * (signature verification is this edge's only gating job; FEAT-001).
  */
 async function runVerifiedTick(): Promise<void> {
-  // TODO(phase-6): load state → select due+nags → batch → idempotent sends
+  const e = env();
+  const logger = createLogger(`tick:${new Date().toISOString().slice(0, 16)}`);
+  const conn = createDb(e.DATABASE_URL);
+  const deps: TickDeps = {
+    db: conn.db,
+    channel: createWhatsAppChannel({
+      token: e.WHATSAPP_TOKEN,
+      phoneNumberId: e.WHATSAPP_PHONE_NUMBER_ID,
+    }),
+    logger,
+    env: {
+      ownerPhone: e.OWNER_PHONE,
+      userTz: e.USER_TZ,
+      maxTemplatesPerDay: e.MAX_TEMPLATES_PER_DAY,
+    },
+  };
+  try {
+    await runTick(deps, new Date());
+  } catch (error) {
+    logger.error("tick.failed", {
+      message: error instanceof Error ? error.message : String(error),
+    });
+  } finally {
+    await conn.close();
+  }
 }

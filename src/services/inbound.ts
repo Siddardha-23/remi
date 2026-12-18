@@ -47,6 +47,7 @@ import {
   type ParsedMessage,
 } from "../core/parse/schema";
 import { completeTask } from "./complete";
+import { shouldNotifyCapHit, type DayCounters } from "./caps";
 
 /** Env-derived values the service needs (no process.env here). */
 export interface InboundEnv {
@@ -66,11 +67,7 @@ export interface InboundDeps {
   env: InboundEnv;
 }
 
-/** Per-day counters stored under `counters:<localDayKey>` in `state`. */
-interface DayCounters {
-  llmCalls: number;
-  templatesSent: number;
-}
+
 
 /**
  * JSON Schema handed to the model as its `responseSchema`, derived once from the
@@ -98,9 +95,10 @@ async function readCounters(
     return {
       llmCalls: typeof r.llmCalls === "number" ? r.llmCalls : 0,
       templatesSent: typeof r.templatesSent === "number" ? r.templatesSent : 0,
+      capsNotified: r.capsNotified === true,
     };
   }
-  return { llmCalls: 0, templatesSent: 0 };
+  return { llmCalls: 0, templatesSent: 0, capsNotified: false };
 }
 
 async function writeCounters(
@@ -185,12 +183,14 @@ export async function handleInbound(
   const counters = await readCounters(deps, dayKey);
   if (counters.llmCalls >= deps.env.dailyLlmCallCap) {
     logger.warn("inbound.cap_hit", { dayKey, llmCalls: counters.llmCalls });
-    await reply(
-      deps,
-      to,
-      "I've hit my daily limit for understanding new messages. Reminders still run; try again tomorrow.",
-      inbound.waMessageId,
-    );
+    if (await shouldNotifyCapHit(deps.db, dayKey)) {
+      await reply(
+        deps,
+        to,
+        "I've hit my daily limit for understanding new messages. Reminders still run; try again tomorrow.",
+        inbound.waMessageId,
+      );
+    }
     return;
   }
 
@@ -841,12 +841,14 @@ async function answerQuestion(
 ): Promise<void> {
   const counters = await readCounters(deps, dayKey);
   if (counters.llmCalls >= deps.env.dailyLlmCallCap) {
-    await reply(
-      deps,
-      to,
-      "I've hit my daily limit for answering questions. Reminders still run.",
-      inbound.waMessageId,
-    );
+    if (await shouldNotifyCapHit(deps.db, dayKey)) {
+      await reply(
+        deps,
+        to,
+        "I've hit my daily limit for answering questions. Reminders still run.",
+        inbound.waMessageId,
+      );
+    }
     return;
   }
   counters.llmCalls += 1;

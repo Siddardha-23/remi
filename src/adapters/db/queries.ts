@@ -229,6 +229,22 @@ export async function insertSend(
   return { status: "inserted", row };
 }
 
+/**
+ * Record the channel's returned message id on a `sends` row after a successful
+ * dispatch (design §6). Idempotency rests on the row's existence, not this
+ * field, so this is a best-effort follow-up write.
+ */
+export async function updateSendChannelMessageId(
+  db: Database,
+  id: string,
+  channelMessageId: string,
+): Promise<void> {
+  await db
+    .update(sends)
+    .set({ channelMessageId })
+    .where(eq(sends.id, id));
+}
+
 // --- full-text search -----------------------------------------------------
 
 /** A single full-text search hit, tagged with the table it came from. */
