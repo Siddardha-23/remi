@@ -245,6 +245,8 @@ describe.skipIf(!databaseUrl)(
       const recallBody = recallSends[0]!.body;
       expect(recallBody).not.toBe("I have no record of that");
       expect(recallBody.toLowerCase()).toContain("rent");
-    });
+      // 30s: this end-to-end scenario makes many sequential round-trips, which
+      // exceed the default 5s against a remote (cloud) Postgres like Supabase.
+    }, 30_000);
   },
 );
