@@ -123,3 +123,38 @@ service layer. Later FEATs follow these.
   `inbound.received`, `inbound.duplicate`, `inbound.llm_result`,
   `inbound.cap_hit`, `db.action`, `send.dispatched`, `tick.start`,
   `tick.batch`, `tick.send`, `tick.skip_dedupe`.
+
+## Phase 5 decisions (inbound service, FEAT-002)
+
+- **Recurrence phrase grammar** (`core/recurrence.recurrencePhraseToRRule`):
+  every day/daily, every week/weekly, every <weekday>, every month/monthly,
+  every year/yearly/annually. Anything else → `null` (stored one-off). A
+  recurring capture gets an RRULE only when it also resolves to a timed instant
+  (the RRULE needs a `dtstart` anchor); undated recurring items stay one-off.
+- **Snooze/reschedule** (`core/parse/resolve.parseInterval`): bare intervals
+  (`30 min`, `2 hours`, `1 day`, `2 weeks`, `an hour`) → ms. Snooze tries an
+  interval first, then a date/time phrase (`resolveWhen`), else defaults to +1h
+  from now (R4.3). Reschedule needs a resolvable date/time else it clarifies.
+- **'this week' query bucket** = local now through the end of the upcoming local
+  Sunday (23:59 local), converted to UTC via `localDateTimeToUtc`.
+- **Day counters** live in `state` under `counters:<localDayKey>` as
+  `{ llmCalls, templatesSent }`. The inbound service increments `llmCalls` on
+  every real model call and checks it against `DAILY_LLM_CALL_CAP` before the
+  classify call and before a question answer. FEAT-003 reuses `templatesSent`
+  against `MAX_TEMPLATES_PER_DAY`.
+- **Undo** (`state.last_action`) stores `{description, inverse}`. A capture's
+  `create → cancel` placeholders (empty `taskId`) are substituted with the REAL
+  inserted ids by the service before persisting. `undo` replays the inverse
+  then sets `last_action` to `null`.
+- **Parsed response schema** handed to the model is `z.toJSONSchema(
+  parsedMessageSchema, { unrepresentable: "any" })` (zod v4 converter).
+- **Service state keys:** `last_inbound_at` (ISO string), `timezone` (IANA
+  string; `set_timezone` validates via `new Intl.DateTimeFormat`),
+  `last_action`.
+- **Build caveat (environmental, not a FEAT-002 regression):** `npm run build`
+  (next build / Turbopack) fails in the worktree with "Could not find the
+  Next.js package (next/package.json)" because `node_modules` is shared from the
+  repo root and Turbopack's root detection trips on it. Verified pre-existing:
+  it fails identically on the Phase 3-4 baseline commit `eb65aaf`, before any
+  Phase 5 code. The gating checks are `npm run typecheck` (green) and
+  `npm test` (153 pass / 11 DB-gated skipped), both green with no database.

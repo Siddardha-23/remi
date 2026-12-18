@@ -199,6 +199,7 @@ import {
   type ResolveResult,
 } from "../parse/resolve";
 import type { CaptureItem, ParsedMessage } from "../parse/schema";
+import { recurrencePhraseToRRule } from "../recurrence";
 
 /** A task already resolved by core/match, needed to build a command plan. */
 export interface ResolvedTarget {
@@ -366,8 +367,14 @@ export function buildPlan(
 
 function captureToCreate(item: CaptureItem, when: ResolveResult): Action {
   const category = item.category ?? null;
-  const rrule = null; // recurrence phrase -> RRULE is a later (service) step
   if (when.kind === "timed") {
+    // A recurrence phrase only yields an RRULE when there is a concrete start
+    // instant to anchor it; undated/clarify items stay one-off pending.
+    const rrule =
+      item.recurrencePhrase !== undefined &&
+      item.recurrencePhrase.trim() !== ""
+        ? recurrencePhraseToRRule(item.recurrencePhrase, when.remindAtUtc)
+        : null;
     return {
       type: "create_task",
       title: item.title,
@@ -383,7 +390,7 @@ function captureToCreate(item: CaptureItem, when: ResolveResult): Action {
     title: item.title,
     dueAtUtc: null,
     remindAtUtc: null,
-    rrule,
+    rrule: null,
     category,
   };
 }

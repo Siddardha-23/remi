@@ -192,6 +192,42 @@ function resolveTimePhrase(phrase: string): DefaultTime | null {
 }
 
 /**
+ * Parse a bare duration phrase to milliseconds (R4.3 snooze intervals). The
+ * grammar is small and deliberate:
+ *
+ *  - "<n> min" / "minute" / "minutes"        -> n * 60_000
+ *  - "<n> hour" / "hours" / "hr" / "hrs"      -> n * 3_600_000
+ *  - "<n> day" / "days"                       -> n * 86_400_000
+ *  - "<n> week" / "weeks"                     -> n * 604_800_000
+ *
+ * "an hour"/"a day" are treated as 1. Returns `null` for anything outside the
+ * grammar (dates, times, vague phrases), so the caller can fall back or
+ * clarify. Pure: no clock, no I/O.
+ */
+export function parseInterval(phrase: string): number | null {
+  const p = phrase.trim().toLowerCase();
+  const m = /^(?:(\d+)|an?)\s*(min|mins|minute|minutes|hour|hours|hr|hrs|day|days|week|weeks)$/.exec(
+    p,
+  );
+  if (m === null) {
+    return null;
+  }
+  const n = m[1] === undefined ? 1 : Number(m[1]);
+  const unit = m[2] as string;
+  let unitMs: number;
+  if (unit.startsWith("min")) {
+    unitMs = 60_000;
+  } else if (unit === "hour" || unit === "hours" || unit === "hr" || unit === "hrs") {
+    unitMs = 3_600_000;
+  } else if (unit === "day" || unit === "days") {
+    unitMs = 86_400_000;
+  } else {
+    unitMs = 604_800_000;
+  }
+  return n * unitMs;
+}
+
+/**
  * Resolve a capture item's date/time phrases to a reminder instant.
  *
  * Rules (R2.2-R2.4, R2.6):

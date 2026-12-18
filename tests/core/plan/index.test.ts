@@ -37,6 +37,45 @@ describe("buildPlan - capture", () => {
     }
   });
 
+  it("sets a non-null rrule when a timed item carries a recurrence phrase", () => {
+    const intent: ParsedMessage = {
+      intent: "capture",
+      items: [
+        {
+          title: "water the plants",
+          datePhrase: "tomorrow",
+          timePhrase: "8am",
+          recurrencePhrase: "every day",
+        },
+      ],
+    };
+    const r = buildPlan(intent, { tz: KOL, defaultTime: "09:00" }, NOW);
+    expect(r.kind).toBe("plan");
+    if (r.kind === "plan") {
+      const first = r.plan[0]!;
+      expect(first.type).toBe("create_task");
+      if (first.type === "create_task") {
+        expect(first.rrule).not.toBeNull();
+        expect(first.rrule!).toContain("FREQ=DAILY");
+      }
+    }
+  });
+
+  it("leaves rrule null for an undated recurring item (no anchor)", () => {
+    const intent: ParsedMessage = {
+      intent: "capture",
+      items: [{ title: "stretch", recurrencePhrase: "every day" }],
+    };
+    const r = buildPlan(intent, { tz: KOL, defaultTime: "09:00" }, NOW);
+    if (r.kind === "plan") {
+      const first = r.plan[0]!;
+      if (first.type === "create_task") {
+        expect(first.rrule).toBeNull();
+        expect(first.remindAtUtc).toBeNull();
+      }
+    }
+  });
+
   it("still creates (undated) and reports a clarification for a vague item", () => {
     const intent: ParsedMessage = {
       intent: "capture",

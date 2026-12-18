@@ -19,6 +19,11 @@ import {
   verifyHandshake,
   verifyWhatsAppSignature,
 } from "@/adapters/messaging/signature";
+import { createDb } from "@/adapters/db/client";
+import { createLlmAdapter } from "@/adapters/llm";
+import { createWhatsAppChannel } from "@/adapters/messaging";
+import { createLogger } from "@/lib/logger";
+import { handleInbound, type InboundDeps } from "@/services/inbound";
 
 // Signature verification needs the exact raw bytes, so run on the Node.js
 // runtime and never cache.
@@ -54,19 +59,67 @@ export async function POST(request: Request): Promise<Response> {
     return new Response("Invalid signature", { status: 401 });
   }
 
-  // SEAM (Phase 5): the signature is valid. Parsing, owner check, dedupe, and
-  // the inbound service handoff land here. Until then we acknowledge fast so
-  // Meta does not retry, and leave the handoff explicitly unimplemented.
+  // Signature is valid. Process inbound; acknowledge Meta fast regardless so it
+  // does not retry, and never surface a processing error to Meta.
   await handleVerifiedInbound(rawBody);
 
   return new Response(null, { status: 200 });
 }
 
 /**
- * Post-verification seam filled in Phase 5 (`services/inbound`). For now it is a
- * no-op: the route's responsibility in this phase is signature verification and
- * the handshake only.
+ * Post-verification handoff (design §4): parse the payload, keep only messages
+ * from the owner (R1.4), and run the inbound service per message. A thrown
+ * error is logged, not surfaced to Meta (the POST already returns 200).
  */
-async function handleVerifiedInbound(_rawBody: string): Promise<void> {
-  // TODO(phase-5): parseInbound → owner check → dedupe-insert → waitUntil(handleInbound)
+async function handleVerifiedInbound(rawBody: string): Promise<void> {
+  const e = env();
+  const channel = createWhatsAppChannel({
+    token: e.WHATSAPP_TOKEN,
+    phoneNumberId: e.WHATSAPP_PHONE_NUMBER_ID,
+  });
+
+  let payload: unknown;
+  try {
+    payload = JSON.parse(rawBody);
+  } catch {
+    createLogger("in:parse").warn("inbound.bad_json");
+    return;
+  }
+
+  const messages = channel.parseInbound(payload);
+  const ownerDigits = e.OWNER_PHONE.replace(/[^\d]/g, "");
+
+  for (const inbound of messages) {
+    const logger = createLogger(`in:${inbound.waMessageId}`);
+    // Meta sends the sender as digits with no leading '+'; compare on digits.
+    if (inbound.from.replace(/[^\d]/g, "") !== ownerDigits) {
+      logger.info("inbound.ignored_non_owner", { from: inbound.from });
+      continue;
+    }
+
+    const conn = createDb(e.DATABASE_URL);
+    const deps: InboundDeps = {
+      db: conn.db,
+      llm: createLlmAdapter({ apiKey: e.GEMINI_API_KEY, model: e.GEMINI_MODEL }),
+      channel,
+      logger,
+      env: {
+        ownerPhone: e.OWNER_PHONE,
+        userTz: e.USER_TZ,
+        defaultReminderTime: e.DEFAULT_REMINDER_TIME,
+        dailyLlmCallCap: e.DAILY_LLM_CALL_CAP,
+        maxTemplatesPerDay: e.MAX_TEMPLATES_PER_DAY,
+      },
+    };
+    try {
+      await handleInbound(deps, inbound, new Date());
+    } catch (error) {
+      logger.error("inbound.failed", {
+        waMessageId: inbound.waMessageId,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      await conn.close();
+    }
+  }
 }

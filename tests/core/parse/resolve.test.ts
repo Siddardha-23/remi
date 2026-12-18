@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   parseDefaultTime,
+  parseInterval,
   resolveWhen,
   type DefaultTime,
 } from "../../../src/core/parse/resolve";
@@ -81,7 +82,7 @@ describe("resolveWhen", () => {
     expect(r.kind).toBe("clarify");
   });
 
-  it("rolls a day-of-month past this month into next month", () => {
+  it("rolls a day-of-month past this month into next month (unchanged)", () => {
     // now is the 1st; "on the 1st" would be today -> but day<today is false,
     // so pick a day already passed: day 1 equals today so remains this month
     // at default 09:00 which is past (now 10:00) -> clarify. Use a future day.
@@ -90,5 +91,28 @@ describe("resolveWhen", () => {
     if (r.kind === "timed") {
       expect(r.remindAtUtc.toISOString()).toBe("2025-06-15T03:30:00.000Z");
     }
+  });
+});
+
+describe("parseInterval", () => {
+  it("parses minutes, hours, days, and weeks", () => {
+    expect(parseInterval("30 min")).toBe(30 * 60_000);
+    expect(parseInterval("45 minutes")).toBe(45 * 60_000);
+    expect(parseInterval("1 hour")).toBe(3_600_000);
+    expect(parseInterval("2 hours")).toBe(2 * 3_600_000);
+    expect(parseInterval("1 day")).toBe(86_400_000);
+    expect(parseInterval("2 weeks")).toBe(2 * 604_800_000);
+  });
+
+  it("treats 'an hour' / 'a day' as one unit", () => {
+    expect(parseInterval("an hour")).toBe(3_600_000);
+    expect(parseInterval("a day")).toBe(86_400_000);
+  });
+
+  it("returns null for anything outside the interval grammar", () => {
+    expect(parseInterval("tomorrow")).toBeNull();
+    expect(parseInterval("6pm")).toBeNull();
+    expect(parseInterval("soon")).toBeNull();
+    expect(parseInterval("")).toBeNull();
   });
 });
