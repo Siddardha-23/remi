@@ -58,3 +58,31 @@ docker run --rm -e POSTGRES_PASSWORD=postgres -p 5432:5432 postgres:16
 $env:DATABASE_URL = 'postgres://postgres:postgres@localhost:5432/postgres'
 npm test
 ```
+
+## Phase 3-4 decisions (adapters + security edges)
+
+- **LLM adapter is a single attempt.** `createLlmAdapter().generateJson` makes
+  exactly one `ai.models.generateContent` call in JSON mode
+  (`responseMimeType: "application/json"` + `responseSchema`) and returns the
+  raw `.text` unparsed. Retry-once + raw-fallback stays in the Phase-5 service.
+  A rejected/unknown model is surfaced as `LlmError{ modelRejected: true }`
+  (fail-fast per tech.md §1). The `@google/genai` client is injectable so tests
+  mock the SDK — no real network.
+- **Messaging types live in `src/adapters/messaging/channel.ts`** (open point
+  resolved): the `MessagingChannel` port plus `Button`/`TemplateSpec`/
+  `SendResult`/`SendOptions`/`InboundMessage`. The WhatsApp impl
+  (`whatsapp.ts`) takes an injectable `fetchImpl` so outbound bodies are
+  asserted with HTTP mocked. `parseInboundPayload` is exported pure for direct
+  unit testing. Reminder button/template presets (Done / Snooze 1h / Tomorrow
+  free-form; Done / Snooze template) live in the `index.ts` barrel.
+- **Route seam stubs (open point resolved).** The post-verification handoff in
+  each route is a clearly-named local async no-op with a `TODO(phase-N)`:
+  `handleVerifiedInbound` in the webhook route (Phase 5) and `runVerifiedTick`
+  in the tick route (Phase 6). This phase wires verification + handshake only.
+- **QStash verification** uses `@upstash/qstash` `Receiver.verify`, which tries
+  the current signing key then falls back to the next key internally and throws
+  on failure (we map a throw or a missing header to 401). Verified against the
+  installed 2.13.0 `receiver.ts`.
+- **Vitest `@/*` alias.** Route handlers use the `@/*` import alias (Next.js
+  convention); `vitest.config.ts` now mirrors it to `./src` so route tests
+  resolve the same modules Next builds against.
