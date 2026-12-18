@@ -19,7 +19,7 @@ git — keep them in `.env.local` and Vercel's encrypted env store.
 1. Meta WhatsApp Cloud API (app, test number, recipient, webhook, templates)
 2. Supabase (Postgres database + migrations)
 3. Upstash QStash (the 5-minute tick schedule + signature keys)
-4. Google Gemini (API key + model id)
+4. Vertex AI (GCP project, service-account key, model id)
 5. Vercel (deploy + all environment variables)
 6. Local simulator (optional pre-Meta testing)
 7. Pre-launch verification checklist
@@ -201,34 +201,84 @@ Set it to the same URL as the schedule destination, e.g.
 
 ---
 
-## 4. Google Gemini
+## 4. Vertex AI
 
-Provides: `GEMINI_API_KEY`, `GEMINI_MODEL` (default `gemini-flash-lite-latest`).
+Provides: `GOOGLE_VERTEX_PROJECT`, `GOOGLE_VERTEX_LOCATION`,
+`GOOGLE_VERTEX_CREDENTIALS_JSON`, `GEMINI_MODEL` (default
+`gemini-flash-lite-latest`).
 
 Remi makes **one** Gemini call per inbound message — the model extracts fields
 (title, date/time phrases, recurrence, category, intent) as JSON. It never
 resolves timestamps and never answers task/history questions from model memory;
-those come from the database.
+those come from the database. The call runs against **Vertex AI** (the owner's
+explicit choice over the Gemini Developer API key — it needs a billing-enabled
+GCP project and service-account-key auth; see tech.md §1).
 
-1. Create an API key at <https://aistudio.google.com/apikey> (Gemini **API
-   key**, not Vertex AI). Put it in `GEMINI_API_KEY`. **(owner-supplied)**
-2. `GEMINI_MODEL` defaults to **`gemini-flash-lite-latest`**, the Flash-Lite
-   `-latest` alias, which always resolves to the current cheapest Flash-Lite and
-   avoids pinned ids that Google may close to new projects. Leave it at the
-   default unless you want to pin a specific id.
-3. **To list the models your key can actually call** and pin one, query the
-   `models.list` endpoint:
+1. **Create or select a GCP project** at
+   <https://console.cloud.google.com/projectcreate>. Note its **project id**
+   (the lowercase id, not the numeric project number) → `GOOGLE_VERTEX_PROJECT`.
+   **(owner-supplied)**
+2. **Enable billing** on that project: Console → **Billing** → link a billing
+   account. Vertex AI calls are billed to this account.
+3. **Enable the Vertex AI API** (`aiplatform.googleapis.com`):
 
    ```powershell
-   curl "https://generativelanguage.googleapis.com/v1beta/models?key=$env:GEMINI_API_KEY"
+   gcloud services enable aiplatform.googleapis.com --project <PROJECT_ID>
    ```
 
-   Pick a model whose `supportedGenerationMethods` includes `generateContent`,
-   and set `GEMINI_MODEL` to its name (without the `models/` prefix), e.g.
-   `GEMINI_MODEL=gemini-flash-lite-latest` or a pinned
-   `gemini-2.5-flash-lite`-style id if your key can access it. Remi fails fast
-   with a clear message if the configured model is rejected by the API
-   (HTTP 400/403/404).
+   Or Console → **APIs & Services → Enable APIs → "Vertex AI API" → Enable**.
+4. **Create a service account** with the **Vertex AI User** role
+   (`roles/aiplatform.user`):
+
+   ```powershell
+   gcloud iam service-accounts create remi-vertex --project <PROJECT_ID>
+   gcloud projects add-iam-policy-binding <PROJECT_ID> `
+     --member "serviceAccount:remi-vertex@<PROJECT_ID>.iam.gserviceaccount.com" `
+     --role roles/aiplatform.user
+   ```
+5. **Create and download a JSON key** for that service account:
+
+   ```powershell
+   gcloud iam service-accounts keys create remi-vertex-key.json `
+     --iam-account remi-vertex@<PROJECT_ID>.iam.gserviceaccount.com
+   ```
+
+   Or Console → the service account → **Keys → Add key → Create new key →
+   JSON**. Keep this file secret and out of git.
+6. **Base64-encode the key** and set `GOOGLE_VERTEX_CREDENTIALS_JSON` to the
+   result (one line, no newlines). Remi decodes it at startup and hands the
+   credentials to Google's auth library inline — no key file on disk, which
+   suits Vercel's read-only serverless filesystem.
+
+   Windows PowerShell:
+
+   ```powershell
+   [Convert]::ToBase64String([IO.File]::ReadAllBytes("remi-vertex-key.json"))
+   ```
+
+   macOS / Linux:
+
+   ```bash
+   base64 -w0 remi-vertex-key.json   # macOS: base64 -i remi-vertex-key.json
+   ```
+
+   Delete the plaintext key file afterward; the base64 env var is the only copy
+   Remi needs.
+7. **Set the region** → `GOOGLE_VERTEX_LOCATION`, e.g. `us-central1` (a
+   reasonable default). Pick a region where Vertex AI serves the Gemini model
+   you want.
+8. `GEMINI_MODEL` defaults to **`gemini-flash-lite-latest`**, the Flash-Lite
+   `-latest` alias, which always resolves to the current cheapest Flash-Lite;
+   **the default works on Vertex**. Leave it unless you want to pin a specific
+   id. **To list the Gemini models available in your region** and pick one:
+
+   ```powershell
+   gcloud ai models list --region <GOOGLE_VERTEX_LOCATION> --project <PROJECT_ID>
+   ```
+
+   (or see <https://cloud.google.com/vertex-ai/generative-ai/docs/learn/models>).
+   Set `GEMINI_MODEL` to the model id you want. Remi fails fast with a clear
+   message if the configured model is rejected by the API (HTTP 400/403/404).
 
 ---
 
@@ -252,7 +302,9 @@ environment variables. Route handlers only — there is no UI.
    | `WHATSAPP_PHONE_NUMBER_ID` | §1.2 | WhatsApp sender's phone number id. |
    | `WHATSAPP_APP_SECRET` | §1.4 | Verifies the inbound webhook HMAC. |
    | `WHATSAPP_VERIFY_TOKEN` | §1.5 | The handshake token you chose. |
-   | `GEMINI_API_KEY` | §4 | Gemini API key. |
+   | `GOOGLE_VERTEX_PROJECT` | §4 | GCP project id for Vertex AI. |
+   | `GOOGLE_VERTEX_LOCATION` | §4 | Vertex AI region, e.g. `us-central1`. |
+   | `GOOGLE_VERTEX_CREDENTIALS_JSON` | §4 | Base64-encoded service-account key JSON. **(secret)** |
    | `GEMINI_MODEL` | §4 | Default `gemini-flash-lite-latest`. |
    | `DATABASE_URL` | §2 | Supabase pooler URI, `?sslmode=require`. |
    | `QSTASH_CURRENT_SIGNING_KEY` | §3 | Tick signature (current). |
@@ -312,7 +364,7 @@ checked value and date in the "Result" column before going live.
 | # | Check | How to verify | Expected / baseline | Result (fill in) |
 |---|---|---|---|---|
 | 7.1 | **WhatsApp India rate card.** Confirm the current utility-template price and the free service-conversation allowance, so the template cap and cost assumptions still hold. | Meta's official pricing page: <https://business.whatsapp.com/products/platform-pricing> (per-message billing since 1 Jul 2025). Check the **India** utility rate and the free service-message allowance. | Baseline (spec time): utility template ≈ **₹0.115 + 18% GST** per delivered message; free-form/service replies **free up to 1,000 per number per month**, then service rate. | _date: ____ rate: ____ free allowance: _____ |
-| 7.2 | **Gemini model id the key can actually call.** Make sure `GEMINI_MODEL` resolves to a model this key may use with `generateContent`. | `curl "https://generativelanguage.googleapis.com/v1beta/models?key=$env:GEMINI_API_KEY"` and look for a Flash-Lite model whose `supportedGenerationMethods` includes `generateContent`. | `gemini-flash-lite-latest` resolves and is callable. If not, pin an id the list shows. Remi fails fast on a rejected model. | _date: ____ model used: _____ |
+| 7.2 | **Gemini model id Vertex can actually serve.** Make sure `GEMINI_MODEL` resolves to a model available for `generateContent` in `GOOGLE_VERTEX_LOCATION`. | `gcloud ai models list --region <GOOGLE_VERTEX_LOCATION> --project <PROJECT_ID>`, or the Vertex model docs. Confirm the Vertex AI API is enabled and the service account has `roles/aiplatform.user`. | `gemini-flash-lite-latest` resolves and is callable. If not, pin an id the region serves. Remi fails fast on a rejected model (400/403/404). | _date: ____ model used: _____ |
 | 7.3 | **Template approval status.** Both templates must be **Approved** before reminders can go out while the window is closed. | Meta Business Manager → WhatsApp Manager → Message templates. Check status of `task_reminder` and `daily_digest`. | Both **Approved**, category **Utility**. Record the exact approved body wording (per the §1.6 note about editor normalisation / trailing-variable fallback). | _date: ____ task_reminder: ____ daily_digest: ____ approved wording notes: _____ |
 
 Also confirm end to end before launch:

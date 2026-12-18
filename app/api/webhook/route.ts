@@ -100,7 +100,12 @@ async function handleVerifiedInbound(rawBody: string): Promise<void> {
     const conn = createDb(e.DATABASE_URL);
     const deps: InboundDeps = {
       db: conn.db,
-      llm: createLlmAdapter({ apiKey: e.GEMINI_API_KEY, model: e.GEMINI_MODEL }),
+      llm: createLlmAdapter({
+        project: e.GOOGLE_VERTEX_PROJECT,
+        location: e.GOOGLE_VERTEX_LOCATION,
+        credentialsJson: e.GOOGLE_VERTEX_CREDENTIALS_JSON,
+        model: e.GEMINI_MODEL,
+      }),
       channel,
       logger,
       env: {

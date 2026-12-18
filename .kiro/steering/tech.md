@@ -10,7 +10,7 @@ WhatsApp payload shapes against official docs before relying on any of them.
 | Runtime    | Next.js (App Router, TypeScript **strict**) on **Vercel Hobby**. Route handlers only; **no UI** in the MVP. |
 | Database   | **Postgres on Supabase** (free tier). **Drizzle ORM**. SQL migrations committed to the repo. |
 | Scheduler  | **Upstash QStash** schedule → `POST /api/tick` every **5 minutes**. Not Vercel cron (Hobby cron is once/day, imprecise). |
-| LLM        | **Google Gen AI SDK** (`@google/genai`), Gemini **API key** (not Vertex, not ADK). |
+| LLM        | **Google Gen AI SDK** (`@google/genai`) in **Vertex AI mode** (`vertexai: true`), Gemini models via a GCP project + service-account-key auth. (Owner's explicit choice over the Gemini Developer API key; see §6.) |
 | Messaging  | **Meta WhatsApp Cloud API** directly (no Twilio/reseller), behind a `MessagingChannel` interface. |
 | Tests      | **Vitest**. Core logic is pure functions with unit tests. |
 
@@ -54,6 +54,21 @@ WhatsApp payload shapes against official docs before relying on any of them.
    month**, then charged at the service rate. Re-verify the rate card before
    launch; prefer free-form, batch, and cap templates.
 
+6. **Vertex AI instead of the Gemini Developer API key — DEVIATION (owner
+   decision).** The owner explicitly chose to run the LLM through **Vertex AI**
+   rather than a Gemini Developer API key. Same SDK (`@google/genai`), same
+   `ai.models.generateContent()` JSON call, just constructed with
+   `vertexai: true` + `project` + `location` instead of `apiKey`. Auth uses
+   Application Default Credentials: the service-account key JSON is stored
+   base64-encoded in `GOOGLE_VERTEX_CREDENTIALS_JSON`, decoded at startup, and
+   handed to google-auth-library inline (`googleAuthOptions.credentials`) so no
+   key file is needed on Vercel's read-only serverless filesystem.
+   **Trade-off:** Vertex requires a **billing-enabled GCP project** and
+   **service-account-key auth** (heavier setup than a single API key), in
+   exchange for GCP-native billing/governance. `GEMINI_MODEL` is unchanged —
+   Vertex accepts the same model ids/aliases, and `gemini-flash-lite-latest`
+   still works.
+
 ## Structured output
 
 One LLM call per inbound message. The model **extracts fields only** (title,
@@ -86,7 +101,9 @@ to obtain each. Non-exhaustive:
 - `OWNER_PHONE` (E.164, `+91…`), `USER_TZ` (default `America/Phoenix`)
 - `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_APP_SECRET`,
   `WHATSAPP_VERIFY_TOKEN`
-- `GEMINI_API_KEY`, `GEMINI_MODEL` (default `gemini-flash-lite-latest`)
+- `GOOGLE_VERTEX_PROJECT`, `GOOGLE_VERTEX_LOCATION`,
+  `GOOGLE_VERTEX_CREDENTIALS_JSON` (base64 service-account key),
+  `GEMINI_MODEL` (default `gemini-flash-lite-latest`)
 - `DATABASE_URL` (Supabase)
 - `QSTASH_CURRENT_SIGNING_KEY`, `QSTASH_NEXT_SIGNING_KEY`, `QSTASH_TOKEN`
 - `DEFAULT_REMINDER_TIME` (default `09:00`), `DAILY_LLM_CALL_CAP`,

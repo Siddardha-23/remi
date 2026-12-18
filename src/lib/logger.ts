@@ -24,6 +24,7 @@ const SECRET_KEY_DENYLIST = [
   "key",
   "signature",
   "authorization",
+  "credential",
 ] as const;
 
 function keyLooksSecret(key: string): boolean {

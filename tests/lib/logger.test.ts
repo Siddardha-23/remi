@@ -22,14 +22,14 @@ describe("formatLogLine", () => {
       level: "debug",
       event: "llm_call",
       fields: {
-        GEMINI_API_KEY: "super-secret",
+        GOOGLE_VERTEX_CREDENTIALS_JSON: "super-secret",
         signature: "sha256=deadbeef",
         authorization: "Bearer xyz",
         safe: "keepme",
       },
     });
     const parsed = JSON.parse(line);
-    expect(parsed.fields.GEMINI_API_KEY).toBe("[redacted]");
+    expect(parsed.fields.GOOGLE_VERTEX_CREDENTIALS_JSON).toBe("[redacted]");
     expect(parsed.fields.signature).toBe("[redacted]");
     expect(parsed.fields.authorization).toBe("[redacted]");
     expect(parsed.fields.safe).toBe("keepme");

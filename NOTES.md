@@ -239,3 +239,32 @@ service layer. Later FEATs follow these.
 - **Worktree install.** Git worktrees don't share the repo-root `node_modules`;
   ran `npm install` in the worktree from the committed lockfile (no version
   changes).
+
+## Vertex AI migration (owner decision)
+
+- **Why.** The owner explicitly asked to run the LLM through **Vertex AI**
+  instead of a Gemini Developer API key, accepting GCP billing and
+  service-account-key auth. tech.md §6 records the deviation + trade-off.
+- **SDK init.** Same `@google/genai` (v3.12.0), same `ai.models.generateContent`
+  JSON call. Only the constructor changed: `new GoogleGenAI({ vertexai: true,
+  project, location, googleAuthOptions: { credentials } })` instead of
+  `{ apiKey }`. Verified against the installed d.ts: `GoogleGenAIOptions` exposes
+  `vertexai`, `project`, `location`, and `googleAuthOptions?: GoogleAuthOptions`.
+- **ADC approach — inline credentials (chosen), not a temp file.** The installed
+  `google-auth-library` (v10.9.1) `GoogleAuthOptions.credentials` accepts a
+  `JWTInput` (the parsed service-account key object). So the chosen path is:
+  store the key JSON **base64-encoded** in `GOOGLE_VERTEX_CREDENTIALS_JSON`,
+  decode + `JSON.parse` it at adapter construction, and pass the object inline
+  via `googleAuthOptions.credentials`. **No file on disk** and no
+  `GOOGLE_APPLICATION_CREDENTIALS` path — this is the clean fit for Vercel's
+  read-only serverless filesystem, so the documented temp-file fallback was not
+  needed. The adapter declares a local `ServiceAccountCredentials` type (JWTInput
+  subset) so it doesn't import from the transitive google-auth-library.
+- **Env.** `GEMINI_API_KEY` removed. Added required `GOOGLE_VERTEX_PROJECT`,
+  `GOOGLE_VERTEX_LOCATION`, and `GOOGLE_VERTEX_CREDENTIALS_JSON`. The last is
+  validated fail-fast at startup (Zod `.refine`): it must base64-decode to
+  parseable JSON. `GEMINI_MODEL` kept as-is (Vertex accepts the same ids).
+- **No new runtime deps.** `google-auth-library` is already transitive under
+  `@google/genai`; nothing added to package.json.
+- **Logger denylist** gained `credential` so `GOOGLE_VERTEX_CREDENTIALS_JSON` is
+  redacted in logs (it has no `key`/`token`/`secret` substring).

@@ -20,6 +20,23 @@ export class EnvValidationError extends Error {
 const nonEmpty = z.string().min(1);
 
 /**
+ * A base64-encoded service-account key JSON (Vertex ADC). Validated fail-fast at
+ * startup: it must be non-empty and must base64-decode to parseable JSON, so a
+ * mangled credential is caught here, not on the first LLM call.
+ */
+const base64Json = nonEmpty.refine(
+  (value) => {
+    try {
+      JSON.parse(Buffer.from(value, "base64").toString("utf8"));
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  { message: "must be base64-encoded JSON" },
+);
+
+/**
  * Zod schema covering every key in tech.md. Required keys use `.min(1)` so an
  * empty string is treated as missing; optional-with-default keys fall back.
  */
@@ -30,7 +47,9 @@ export const envSchema = z.object({
   WHATSAPP_PHONE_NUMBER_ID: nonEmpty,
   WHATSAPP_APP_SECRET: nonEmpty,
   WHATSAPP_VERIFY_TOKEN: nonEmpty,
-  GEMINI_API_KEY: nonEmpty,
+  GOOGLE_VERTEX_PROJECT: nonEmpty,
+  GOOGLE_VERTEX_LOCATION: nonEmpty,
+  GOOGLE_VERTEX_CREDENTIALS_JSON: base64Json,
   GEMINI_MODEL: nonEmpty.default("gemini-flash-lite-latest"),
   DATABASE_URL: nonEmpty,
   QSTASH_CURRENT_SIGNING_KEY: nonEmpty,

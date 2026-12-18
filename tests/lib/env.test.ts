@@ -8,7 +8,11 @@ function fullEnv(): Record<string, string> {
     WHATSAPP_PHONE_NUMBER_ID: "1234567890",
     WHATSAPP_APP_SECRET: "app-secret",
     WHATSAPP_VERIFY_TOKEN: "verify-token",
-    GEMINI_API_KEY: "gemini-key",
+    GOOGLE_VERTEX_PROJECT: "my-gcp-project",
+    GOOGLE_VERTEX_LOCATION: "us-central1",
+    GOOGLE_VERTEX_CREDENTIALS_JSON: Buffer.from(
+      JSON.stringify({ type: "service_account", client_email: "x@y.iam.gserviceaccount.com" }),
+    ).toString("base64"),
     DATABASE_URL: "postgres://localhost:5432/remi",
     QSTASH_CURRENT_SIGNING_KEY: "sig-current",
     QSTASH_NEXT_SIGNING_KEY: "sig-next",
@@ -36,7 +40,7 @@ describe("parseEnv", () => {
 
   it("throws the named error listing a missing required key", () => {
     const source = fullEnv();
-    delete source.GEMINI_API_KEY;
+    delete source.GOOGLE_VERTEX_PROJECT;
     try {
       parseEnv(source);
       expect.unreachable("parseEnv should have thrown");
@@ -44,8 +48,21 @@ describe("parseEnv", () => {
       expect(err).toBeInstanceOf(EnvValidationError);
       const e = err as EnvValidationError;
       expect(e.name).toBe("EnvValidationError");
-      expect(e.missingKeys).toContain("GEMINI_API_KEY");
-      expect(e.message).toContain("GEMINI_API_KEY");
+      expect(e.missingKeys).toContain("GOOGLE_VERTEX_PROJECT");
+      expect(e.message).toContain("GOOGLE_VERTEX_PROJECT");
+    }
+  });
+
+  it("rejects credentials that are not base64-encoded JSON", () => {
+    const source = { ...fullEnv(), GOOGLE_VERTEX_CREDENTIALS_JSON: "!!!not-valid!!!" };
+    try {
+      parseEnv(source);
+      expect.unreachable("parseEnv should have thrown");
+    } catch (err) {
+      expect(err).toBeInstanceOf(EnvValidationError);
+      expect((err as EnvValidationError).missingKeys).toContain(
+        "GOOGLE_VERTEX_CREDENTIALS_JSON",
+      );
     }
   });
 
