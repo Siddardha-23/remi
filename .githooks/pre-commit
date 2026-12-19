@@ -1,0 +1,38 @@
+#!/bin/sh
+# Remi pre-commit secret guard. Blocks committing env/key files and obvious
+# live-secret patterns. Runs on the staged content only.
+# Bypass (use with care): git commit --no-verify
+
+staged=$(git diff --cached --name-only)
+
+# 1. Never allow secret files to be staged, even if gitignore is bypassed.
+for f in $staged; do
+  case "$f" in
+    .env|.env.*|.secrets/*|*.pem|*service-account*.json|*-key.json)
+      if [ "$f" != ".env.example" ]; then
+        echo "BLOCKED: refusing to commit secret file: $f"
+        echo "If this is intentional, remove it from the commit or use --no-verify."
+        exit 1
+      fi
+      ;;
+  esac
+done
+
+# 2. Scan staged diff for live-secret patterns.
+# Patterns: Meta token (EAAQ...), QStash signing key (sig_), QStash JWT (eyJ...),
+# Google private key, and a real Supabase pooler URL with credentials.
+diff=$(git diff --cached)
+if printf '%s' "$diff" | grep -Eq 'EAAQ[A-Za-z0-9]{20,}|sig_[A-Za-z0-9]{20,}|BEGIN (RSA )?PRIVATE KEY|pooler\.supabase\.com'; then
+  echo "BLOCKED: a staged change looks like a live secret (Meta token / QStash key / private key / Supabase URL)."
+  echo "Review 'git diff --cached'. If it is a false positive, use --no-verify."
+  exit 1
+fi
+
+# eyJ... (base64 JWT header) is noisy; only block long ones that are NOT in .env.example
+if printf '%s' "$diff" | grep -Eq 'eyJ[A-Za-z0-9_-]{30,}'; then
+  echo "BLOCKED: a staged change contains a long JWT-like string (possible QStash token or SA key base64)."
+  echo "Review 'git diff --cached'. If intentional, use --no-verify."
+  exit 1
+fi
+
+exit 0
